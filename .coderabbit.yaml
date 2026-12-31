@@ -1,0 +1,15 @@
+language: en-US
+reviews:
+  profile: assertive
+  request_changes_workflow: false
+  high_level_summary: true
+  collapse_walkthrough: true
+  path_filters:
+    - "!bun.lock"
+    - "!shared.lock.json"
+    - "!src/styles/kx-tokens.css"
+    - "!src/assets/**"
+    - "!web/public/favicon.svg"
+    - "!android/gradle/wrapper/**"
+chat:
+  auto_reply: false

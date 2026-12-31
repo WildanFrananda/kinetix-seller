@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "moduleSuffixes": [".native", ""],
+    "types": ["jest"]
+  },
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "tests/native/**/*.native.test.ts",
+    "tests/native/**/*.native.test.tsx"
+  ],
+  "exclude": ["src/**/*.web.ts", "src/**/*.web.tsx", "node_modules", "dist", "android", "ios"]
+}

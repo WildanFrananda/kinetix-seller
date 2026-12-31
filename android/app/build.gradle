@@ -1,0 +1,98 @@
+apply plugin: "com.android.application"
+apply plugin: "org.jetbrains.kotlin.android"
+apply plugin: "com.facebook.react"
+
+react {
+    autolinkLibrariesWithApp()
+}
+
+def readRuntimeConfig(String key) {
+    def prop = project.findProperty(key)
+    if (prop != null && !prop.toString().trim().isEmpty()) {
+        return prop.toString().trim()
+    }
+    def envVal = System.getenv(key)
+    if (envVal != null && !envVal.trim().isEmpty()) {
+        return envVal.trim()
+    }
+    return ""
+}
+
+def escapeBuildConfig(String raw) {
+    return raw.replace("\\", "\\\\").replace("\"", "\\\"")
+}
+
+def kinetixApiBaseUrl = readRuntimeConfig("KINETIX_API_BASE_URL")
+def kinetixWsBaseUrl = readRuntimeConfig("KINETIX_WS_BASE_URL")
+def kinetixAppCheckProvider = readRuntimeConfig("KINETIX_APP_CHECK_PROVIDER")
+def kinetixEnvironment = readRuntimeConfig("KINETIX_ENVIRONMENT")
+
+def enableProguardInReleaseBuilds = true
+def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
+
+android {
+    ndkVersion rootProject.ext.ndkVersion
+    buildToolsVersion rootProject.ext.buildToolsVersion
+    compileSdk rootProject.ext.compileSdkVersion
+
+    namespace "com.kinetix.seller"
+    defaultConfig {
+        applicationId "com.kinetix.seller"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 1
+        versionName "0.1.0"
+        buildConfigField "String", "KINETIX_API_BASE_URL", "\"${escapeBuildConfig(kinetixApiBaseUrl)}\""
+        buildConfigField "String", "KINETIX_WS_BASE_URL", "\"${escapeBuildConfig(kinetixWsBaseUrl)}\""
+        buildConfigField "String", "KINETIX_APP_CHECK_PROVIDER", "\"${escapeBuildConfig(kinetixAppCheckProvider)}\""
+        buildConfigField "String", "KINETIX_ENVIRONMENT", "\"${escapeBuildConfig(kinetixEnvironment)}\""
+    }
+    buildFeatures {
+        buildConfig true
+    }
+    signingConfigs {
+        debug {
+            storeFile file('debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+    }
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
+        release {
+            signingConfig signingConfigs.debug
+            minifyEnabled enableProguardInReleaseBuilds
+            shrinkResources enableProguardInReleaseBuilds
+            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
+        }
+    }
+}
+
+tasks.configureEach { task ->
+    if (task.name.toLowerCase().contains("release") && task.name.startsWith("assemble") || task.name.startsWith("bundleRelease")) {
+        task.doFirst {
+            if (!kinetixApiBaseUrl.startsWith("https://")) {
+                throw new GradleException("Release build requires KINETIX_API_BASE_URL starting with https://")
+            }
+            if (!kinetixWsBaseUrl.startsWith("wss://")) {
+                throw new GradleException("Release build requires KINETIX_WS_BASE_URL starting with wss://")
+            }
+            if (kinetixAppCheckProvider == "debug" || kinetixAppCheckProvider.isEmpty()) {
+                throw new GradleException("Release build forbids empty or debug KINETIX_APP_CHECK_PROVIDER")
+            }
+        }
+    }
+}
+
+dependencies {
+    implementation("com.facebook.react:react-android")
+
+    if (hermesEnabled.toBoolean()) {
+        implementation("com.facebook.react:hermes-android")
+    } else {
+        implementation jscFlavor
+    }
+}

@@ -1,0 +1,152 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Biome, layout, typecheck, Vitest, Jest, web build, budget, and built-in leak checks
+        run: sh bin/dev sh bin/ci
+
+      - if: always()
+        run: sh bin/dev down
+
+  leaks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Require the denylist
+        if: >-
+          github.event_name == 'push'
+          || (github.event.pull_request.head.repo.full_name == github.repository
+              && github.event.pull_request.user.login != 'dependabot[bot]')
+        env:
+          KINETIX_DENYLIST: ${{ secrets.KINETIX_DENYLIST }}
+        run: |
+          if [ -z "$KINETIX_DENYLIST" ]; then
+            echo "KINETIX_DENYLIST resolved to an empty value; set the repository secret"
+            exit 1
+          fi
+
+      - name: Nothing on the denylist is published
+        env:
+          KINETIX_DENYLIST: ${{ secrets.KINETIX_DENYLIST }}
+        run: |
+          docker run --rm -v "$PWD:/workspace" -w /workspace -e KINETIX_DENYLIST \
+            oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 \
+            bun scripts/check_leaks.ts
+
+  shared:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Design tokens and brand marks match kinetix-docs main
+        run: |
+          docker run --rm -v "$PWD:/workspace" -w /workspace -e KINETIX_DOCS_REF=main \
+            oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 \
+            bun scripts/check_shared_upstream.ts
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Production web image builds
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: web/Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: kinetix-seller-web:ci
+          build-args: |
+            KINETIX_SERVICE_VERSION=${{ github.sha }}
+          cache-from: type=gha
+          provenance: false
+
+      - name: Image runs as non-root UID 101, read-only, rejects bad storage origin, and serves strict headers
+        run: |
+          user="$(docker image inspect -f '{{.Config.User}}' kinetix-seller-web:ci)"
+          [ "$user" = 101 ] || { echo "the image runs as '$user'"; exit 1; }
+          if docker run --rm --entrypoint sh kinetix-seller-web:ci -c 'ls -a / /usr/share/nginx/html' | grep -qE '^\.(git|env)$'; then
+            echo "the image carries .git or .env"
+            exit 1
+          fi
+          [ "$(docker run --rm --entrypoint printenv kinetix-seller-web:ci KINETIX_SERVICE_VERSION)" = "${{ github.sha }}" ]
+          for origin in "" "http://storage.example.invalid data:" "storage.example.invalid"; do
+            if refusal="$(timeout 30 docker run --rm --read-only --tmpfs /tmp -e KINETIX_STORAGE_ORIGIN="$origin" kinetix-seller-web:ci 2>&1)"; then
+              echo "the image started with KINETIX_STORAGE_ORIGIN='$origin'"
+              exit 1
+            fi
+            echo "$refusal" | grep -q "KINETIX_STORAGE_ORIGIN"
+          done
+          docker run -d --name seller-web --read-only --tmpfs /tmp -p 127.0.0.1:8080:8080 \
+            -e KINETIX_STORAGE_ORIGIN=https://storage.example.invalid kinetix-seller-web:ci
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            curl -sf http://127.0.0.1:8080/healthz >/dev/null && break
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8080/healthz
+          headers="$(curl -sfI http://127.0.0.1:8080/ | tr -d '\r')"
+          echo "$headers" | grep -q "^Content-Security-Policy: default-src 'none'; script-src 'self';"
+          echo "$headers" | grep "^Content-Security-Policy:" | grep -q "img-src 'self' https://storage.example.invalid;"
+          echo "$headers" | grep -q "^X-Content-Type-Options: nosniff"
+          echo "$headers" | grep -q "^X-Frame-Options: DENY"
+          echo "$headers" | grep -q "^Cache-Control: no-cache"
+          [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/bff/session)" = 404 ]
+          [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/assets/missing.js)" = 404 ]
+          [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/a/deep/link)" = 200 ]
+          docker rm -f seller-web
+
+  android-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+
+      - name: Install JS dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Assemble Android debug APK
+        working-directory: android
+        env:
+          KINETIX_API_BASE_URL: https://api.example.invalid
+          KINETIX_WS_BASE_URL: wss://api.example.invalid/ws/v1/events
+          KINETIX_APP_CHECK_PROVIDER: debug
+          KINETIX_ENVIRONMENT: ci
+        run: ./gradlew :app:assembleDebug --no-daemon -PreactNativeArchitectures=arm64-v8a
+
+  verify:
+    needs: [gate, leaks, shared, image, android-build]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every CI job passed
+        run: |
+          test "${{ needs.gate.result }}" = success
+          test "${{ needs.leaks.result }}" = success
+          test "${{ needs.shared.result }}" = success
+          test "${{ needs.image.result }}" = success
+          test "${{ needs.android-build.result }}" = success
